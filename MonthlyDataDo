@@ -1,0 +1,157 @@
+*** Step 1: Make Stata Recognize Data as Monthly ***
+
+// Importing data from desktop 
+
+import excel "C:\Users\User\Desktop\monthly data .xlsx", sheet("Sheet1") firstrow 
+
+// we can see that month variable is not recognized as monthly variable, so we need to transform it in the next step 
+
+describe month
+
+// Making it monthly data
+
+gen month_m = mofd(month)
+format month_m %tm
+tsset month_m
+
+// To check it
+
+describe month_m
+
+*** Step 2: Transforming Variables ***
+
+// Starting with the dependent variables 
+
+gen l_brent=ln(brent)
+gen l_wti=ln(wti)
+gen l_dubai=ln(dubai)
+
+// Now transforming some of the explanatory variables 
+
+gen l_opec=ln(OPEC_COP)
+gen l_cod=ln(China_Oil_Demand)
+
+// Renaming some variables 
+
+rename FederalFundsEffectiveRate ffer
+rename YearBreakevenInflationPoint b_infl_10
+rename RealBroadDollarIndex rdi
+
+*** Step 3: Augmented Dicky-Fuller Test for Stationarity ***
+
+dfuller l_brent, lags(0)
+dfuller l_wti, lags(0)
+dfuller l_dubai, lags(0)
+dfuller l_opec, lags(0)
+dfuller l_cod, lags(0)
+dfuller ffer, lags(0)
+dfuller rdi, lags(0)
+dfuller b_infl_10, lags(0)
+dfuller GPRC_CHN, lags(0)
+dfuller GPRC_IND, lags(0)
+dfuller GPRC_RUS, lags(0)
+dfuller GPRC_SAU, lags(0)
+dfuller GPRC_UKR, lags(0)
+dfuller GPRC_USA, lags(0)
+dfuller GPRC_VEN, lags(0)
+
+*** Step 4: Stationarizing Non-Stationary Variables  ***
+
+// Based on the results of ADF test, it has been identified that GPRC_IND GPRC_RUS GPRC_SAU GPRC_UKR GPRC_USA GPRC_VEN are stationarty while the rest needs First degree difference
+
+dfuller d.l_brent, lags(0)
+dfuller d.l_wti, lags(0)
+dfuller d.l_dubai, lags(0)
+dfuller d.l_opec, lags(0)
+dfuller d.l_cod, lags(0)
+dfuller d.ffer, lags(0)
+dfuller d.rdi, lags(0)
+dfuller d.b_infl_10, lags(0)
+
+*** Step 5: VEC Model ***
+
+vec l_brent l_opec  b_infl_10 ffer rdi GPRC_USA GPRC_CHN GPRC_RUS
+
+matrix alpha = e(alpha)
+matrix list alpha
+
+
+matrix Sigma = e(Sigma)
+matrix list Sigma
+
+
+
+predict u_brent, resid equation(D_l_brent)
+predict u_russia,   resid equation(D_GPRC_RUS)
+predict u_china,   resid equation(D_GPRC_CHN)
+predict u_US,   resid equation(D_GPRC_USA)
+predict u_opec, resid equation(D_l_opec)
+predict u_rdi, resid equation(D_rdi)
+predict u_ffer, resid equation(D_ffer)
+predict u_infl, resid equation(D_b_infl_10)
+
+tsline u_brent u_russia u_china u_US u_opec u_rdi u_ffer u_infl
+
+*** Step 6: IRFs and FEVDs from VEC Model ***
+
+vec l_brent l_opec  b_infl_10 ffer rdi GPRC_USA GPRC_CHN GPRC_RUS
+
+irf set vec_irf, replace
+irf create vec_model, step(12)
+
+irf graph irf, impulse(l_opec  b_infl_10 ffer rdi GPRC_USA GPRC_CHN GPRC_RUS) response(l_brent)
+
+irf graph fevd, response(l_brent_crude)
+irf table fevd, response(l_brent_crude)	
+
+
+*** Markow-Switching Model ***
+
+foreach var in brent l_brent l_wti wti GPRC_CHN GPRC_RUS GPRC_USA rdi ffer b_infl_10 l_opec l_cod {
+    egen z_`var' = std(`var')
+}
+
+mswitch dr z_l_brent, switch(z_GPRC_CHN z_GPRC_RUS z_GPRC_USA z_rdi z_ffer z_b_infl_10 z_l_opec)
+
+
+*** Graphs ***
+
+// Graph 1: Regime Probabilities 
+
+predict p1 p2 if e(sample), pr
+tsline p1 p2
+tsline brent p1 p2
+
+twoway (line brent month_m, lcolor(blue) lwidth(medthick) yaxis(1) lpattern(solid) ) (line p1 month_m, lcolor(red) lwidth(medthick) yaxis(2) lpattern(dash)) (line p2 month_m, lcolor(green) lwidth(medthick) yaxis(2) lpattern(dot)), ytitle("Brent Price (USD)", axis(1)) ytitle("Regime Probabilities", axis(2)) xtitle("Month") legend(order(1 "Brent" 2 "Low-price probability (p1)" 3 "High-price probability (p2)")) title("Brent Price and Regime Probabilities") 
+
+
+gen regime = (p2 > 0.5)
+bysort regime: summarize brent
+
+estat transition
+
+bysort regime: summarize z_GPRC_CHN z_GPRC_RUS z_GPRC_USA z_rdi z_ffer z_b_infl_10 z_l_opec // This is to see which variable changes the most across regimes
+
+
+// Graph 2: Actual vs predicted Brent by regime
+
+predict yhat1 , xb
+predict  yhat2, xb
+twoway (line brent month_m) (line yhat1 month_m) (line yhat2 month_m)
+
+
+
+// Graph 3: Residual analysis
+
+predict res, resid
+tsline res
+
+
+// Graph 4: Correlation over Regimes
+
+bysort regime: pwcorr z_l_brent z_GPRC_CHN z_GPRC_RUS z_GPRC_USA z_rdi z_ffer z_b_infl_10 z_l_opec, sig
+
+
+*** Robustness Tests ***
+
+ mswitch dr z_l_wti, switch(z_GPRC_CHN z_GPRC_RUS z_GPRC_USA z_rdi z_ffer z_b_infl_10 z_l_opec)
